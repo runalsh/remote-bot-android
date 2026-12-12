@@ -23,7 +23,7 @@ huawei-location = "6.20.0.300"
 huawei-agcp = "1.9.6.300"
 huawei-push = "6.13.0.301"
 huawei-agconnect-core = "1.9.6.300"
-ktlint = "14.2.0"
+ktlint = "15.0.0"
 detekt = "1.23.8"
 gradle-versions = "0.67.0"
 
