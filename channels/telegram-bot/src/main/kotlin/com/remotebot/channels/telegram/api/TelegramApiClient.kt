@@ -79,6 +79,21 @@ class TelegramApiClient(
         }
     }
 
+    /**
+     * Performs a lightweight GET health-check through the configured (proxy-aware) HttpClient.
+     */
+    suspend fun pingEndpoint(url: String): Result<Int> =
+        try {
+            val status =
+                httpClient
+                    .get(url) {
+                        headers.append(HttpHeaders.UserAgent, "RemoteBot/1.0-HealthCheck")
+                    }.status.value
+            Result.success(status)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+
     private fun getBaseUrlForRoot(root: String): String {
         val cfg = configProvider()
         lastActiveEndpointUrl = root

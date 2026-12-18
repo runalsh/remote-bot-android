@@ -105,36 +105,27 @@ fun PushGatewayDashboardCard(
                 }
 
             val start = System.currentTimeMillis()
-            try {
-                val url = URL(checkUrl)
-                val conn =
-                    (url.openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 3500
-                        readTimeout = 3500
-                        requestMethod = "GET"
-                        setRequestProperty("User-Agent", "RemoteBot/1.0-HealthCheck")
-                    }
-                val code = conn.responseCode
-                val took = System.currentTimeMillis() - start
-                conn.disconnect()
-
-                // For Telegram API: 200 (valid token) or 401/404 (server reachable, token empty/invalid) counts as reachable host
-                val healthy = if (isTelegramApi) (code == 200 || code == 401 || code == 404) else (code == 200)
-                val msg = if (code == 200) "HTTP 200 OK (${took}ms)" else "HTTP $code (${took}ms)"
-                ServerHealthItem(key, name, targetUrl, isChecking = false, isHealthy = healthy, latencyMs = took, responseMsg = msg)
-            } catch (e: Exception) {
-                val took = System.currentTimeMillis() - start
-                ServerHealthItem(
-                    key,
-                    name,
-                    targetUrl,
-                    isChecking = false,
-                    isHealthy = false,
-                    latencyMs = took,
-                    responseMsg =
-                        e.localizedMessage ?: "Error",
-                )
-            }
+            val result = apiClient.pingEndpoint(checkUrl)
+            val took = System.currentTimeMillis() - start
+            result.fold(
+                onSuccess = { code ->
+                    // For Telegram API: 200 (valid token) or 401/404 (server reachable, token empty/invalid) counts as reachable host
+                    val healthy = if (isTelegramApi) (code == 200 || code == 401 || code == 404) else (code == 200)
+                    val msg = if (code == 200) "HTTP 200 OK (${took}ms)" else "HTTP $code (${took}ms)"
+                    ServerHealthItem(key, name, targetUrl, isChecking = false, isHealthy = healthy, latencyMs = took, responseMsg = msg)
+                },
+                onFailure = { e ->
+                    ServerHealthItem(
+                        key,
+                        name,
+                        targetUrl,
+                        isChecking = false,
+                        isHealthy = false,
+                        latencyMs = took,
+                        responseMsg = e.localizedMessage ?: "Error",
+                    )
+                },
+            )
         }
 
     fun runCheckAll() {

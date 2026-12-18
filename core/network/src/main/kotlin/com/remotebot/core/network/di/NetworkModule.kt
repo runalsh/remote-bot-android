@@ -30,11 +30,22 @@ class DynamicProxySelector(
     @Volatile
     private var lastConfiguredSocksAuth: String? = null
 
+    private fun clearSocksAuth() {
+        if (lastConfiguredSocksAuth != null) {
+            lastConfiguredSocksAuth = null
+            java.net.Authenticator.setDefault(null)
+        }
+    }
+
     override fun select(uri: URI?): List<Proxy> {
         val config = proxyRepo.proxyConfig.value
         return when (config.type) {
-            ProxyType.NONE -> listOf(Proxy.NO_PROXY)
+            ProxyType.NONE -> {
+                clearSocksAuth()
+                listOf(Proxy.NO_PROXY)
+            }
             ProxyType.HTTP -> {
+                clearSocksAuth()
                 if (config.host.isNotBlank() && config.port > 0) {
                     listOf(Proxy(Proxy.Type.HTTP, InetSocketAddress(config.host, config.port)))
                 } else {
@@ -45,22 +56,28 @@ class DynamicProxySelector(
                 if (config.host.isNotBlank() && config.port > 0) {
                     val user = config.username
                     val pass = config.password
-                    val currentAuthKey = "$user:$pass"
-                    if (!user.isNullOrBlank() && !pass.isNullOrBlank() && currentAuthKey != lastConfiguredSocksAuth) {
-                        lastConfiguredSocksAuth = currentAuthKey
-                        java.net.Authenticator.setDefault(
-                            object : java.net.Authenticator() {
-                                override fun getPasswordAuthentication(): java.net.PasswordAuthentication =
-                                    java.net.PasswordAuthentication(user, pass.toCharArray())
-                            },
-                        )
+                    if (!user.isNullOrBlank() && !pass.isNullOrBlank()) {
+                        val currentAuthKey = "$user:$pass"
+                        if (currentAuthKey != lastConfiguredSocksAuth) {
+                            lastConfiguredSocksAuth = currentAuthKey
+                            java.net.Authenticator.setDefault(
+                                object : java.net.Authenticator() {
+                                    override fun getPasswordAuthentication(): java.net.PasswordAuthentication =
+                                        java.net.PasswordAuthentication(user, pass.toCharArray())
+                                },
+                            )
+                        }
+                    } else {
+                        clearSocksAuth()
                     }
                     listOf(Proxy(Proxy.Type.SOCKS, InetSocketAddress.createUnresolved(config.host, config.port)))
                 } else {
+                    clearSocksAuth()
                     listOf(Proxy.NO_PROXY)
                 }
             }
             ProxyType.WEBSOCKET_WSS -> {
+                clearSocksAuth()
                 if (config.host.isNotBlank() && config.port > 0) {
                     val loopbackPort = wssManager.start(config)
                     listOf(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", loopbackPort)))

@@ -90,34 +90,20 @@ fun TelegramSettingsTab(
         endpointHealthMap = allEndpointsToCheck.associateWith { null as Boolean? }
         val results = mutableMapOf<String, Boolean>()
         for (ep in allEndpointsToCheck) {
+            val cleanUrl =
+                if (!ep.startsWith("http://") && !ep.startsWith("https://")) {
+                    "https://$ep"
+                } else {
+                    ep
+                }.trimEnd('/')
+            val pingUrl = if (tokenInput.isNotBlank()) "$cleanUrl/bot${tokenInput.trim()}/getMe" else cleanUrl
             val ok =
                 withContext(Dispatchers.IO) {
-                    var conn: java.net.HttpURLConnection? = null
-                    try {
-                        val cleanUrl =
-                            if (!ep.startsWith("http://") && !ep.startsWith("https://")) {
-                                "https://$ep"
-                            } else {
-                                ep
-                            }.trimEnd('/')
-                        val pingUrl = if (tokenInput.isNotBlank()) "$cleanUrl/bot${tokenInput.trim()}/getMe" else cleanUrl
-                        val url = java.net.URL(pingUrl)
-                        conn =
-                            (url.openConnection() as java.net.HttpURLConnection).apply {
-                                connectTimeout = 3000
-                                readTimeout = 3000
-                                requestMethod = "GET"
-                                instanceFollowRedirects = true
-                            }
-                        val code = conn.responseCode
-                        code > 0
-                    } catch (_: Exception) {
-                        false
-                    } finally {
-                        conn?.disconnect()
-                    }
+                    apiClient
+                        .pingEndpoint(pingUrl)
+                        .map { code -> code > 0 }
+                        .getOrDefault(false)
                 }
-            endpointHealthMap = endpointHealthMap + (ep to ok)
             results[ep] = ok
         }
         endpointHealthMap = results

@@ -38,28 +38,39 @@ class WssTunnelManager(
     var assignedLocalPort: Int = 0
         private set
 
-    fun start(config: ProxyConfig): Int {
-        if (isRunning.get()) return assignedLocalPort
+    @Volatile
+    private var activeConfig: ProxyConfig? = null
 
-        val server = ServerSocket(0) // Random free port
-        serverSocket = server
-        assignedLocalPort = server.localPort
-        isRunning.set(true)
-
-        tunnelJob =
-            scope.launch(Dispatchers.IO) {
-                while (isRunning.get() && !server.isClosed) {
-                    try {
-                        val clientSocket = server.accept()
-                        launch { handleClientSocket(clientSocket, config) }
-                    } catch (e: Exception) {
-                        if (!isRunning.get()) break
-                    }
+    fun start(config: ProxyConfig): Int =
+        synchronized(this) {
+            if (isRunning.get()) {
+                if (activeConfig == config) {
+                    return assignedLocalPort
                 }
+                // Restart tunnel when proxy config (host/port/path/SNI/header) changes
+                stop()
             }
 
-        return assignedLocalPort
-    }
+            val server = ServerSocket(0) // Random free port
+            serverSocket = server
+            assignedLocalPort = server.localPort
+            activeConfig = config
+            isRunning.set(true)
+
+            tunnelJob =
+                scope.launch(Dispatchers.IO) {
+                    while (isRunning.get() && !server.isClosed) {
+                        try {
+                            val clientSocket = server.accept()
+                            launch { handleClientSocket(clientSocket, config) }
+                        } catch (e: Exception) {
+                            if (!isRunning.get()) break
+                        }
+                    }
+                }
+
+            assignedLocalPort
+        }
 
     private fun handleClientSocket(
         localSocket: Socket,
@@ -136,12 +147,17 @@ class WssTunnelManager(
     }
 
     fun stop() {
-        isRunning.set(false)
-        try {
-            serverSocket?.close()
-        } catch (_: Exception) {
+        synchronized(this) {
+            isRunning.set(false)
+            activeConfig = null
+            try {
+                serverSocket?.close()
+            } catch (_: Exception) {
+            }
+            serverSocket = null
+            tunnelJob?.cancel()
+            tunnelJob = null
+            assignedLocalPort = 0
         }
-        tunnelJob?.cancel()
-        assignedLocalPort = 0
     }
 }
