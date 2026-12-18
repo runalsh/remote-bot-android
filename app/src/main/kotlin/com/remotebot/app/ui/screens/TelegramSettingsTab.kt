@@ -33,12 +33,14 @@ import com.remotebot.app.ui.components.SliderSegmentItem
 import com.remotebot.app.ui.components.StatusMessageText
 import com.remotebot.channels.telegram.api.TelegramApiClient
 import com.remotebot.core.common.logger.AppLogger
+import com.remotebot.core.common.security.OwnerPairingManager
 import com.remotebot.domain.model.BotLanguage
 import com.remotebot.domain.model.ConnectionMode
 import com.remotebot.domain.model.EndpointSelectionStrategy
 import com.remotebot.domain.model.UserSubscription
 import com.remotebot.domain.repository.BotConfigRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -47,6 +49,7 @@ fun TelegramSettingsTab(
     configRepo: BotConfigRepository,
     apiClient: TelegramApiClient,
     logger: AppLogger,
+    pairingManager: OwnerPairingManager? = null,
 ) {
     val context = LocalContext.current
     val config by configRepo.config.collectAsState()
@@ -83,7 +86,9 @@ fun TelegramSettingsTab(
         }
 
     LaunchedEffect(allEndpointsToCheck, tokenInput) {
+        delay(600L)
         endpointHealthMap = allEndpointsToCheck.associateWith { null as Boolean? }
+        val results = mutableMapOf<String, Boolean>()
         for (ep in allEndpointsToCheck) {
             val ok =
                 withContext(Dispatchers.IO) {
@@ -113,7 +118,9 @@ fun TelegramSettingsTab(
                     }
                 }
             endpointHealthMap = endpointHealthMap + (ep to ok)
+            results[ep] = ok
         }
+        endpointHealthMap = results
     }
 
     fun getStatusDotColor(status: Boolean?): Color =
@@ -264,8 +271,27 @@ fun TelegramSettingsTab(
                         Text(
                             text = stringResource(R.string.tg_whitelist_empty),
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = MaterialTheme.colorScheme.error,
                         )
+                        if (pairingManager != null) {
+                            val pairingState by pairingManager.pairingState.collectAsState()
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = { pairingManager.generateCode() },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(stringResource(R.string.tg_pair_generate_btn))
+                            }
+                            pairingState?.let { state ->
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = stringResource(R.string.tg_pair_code_hint, state.code),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
                     } else {
                         Text(
                             text = stringResource(R.string.tg_whitelist_only_desc),

@@ -131,7 +131,9 @@
     <string name="tg_token_placeholder">Bot Token from @BotFather (123456:ABC-DEF...)</string>
     <string name="tg_whitelist_title">2. Whitelist (Telegram User ID)</string>
     <string name="tg_whitelist_add">Add ID</string>
-    <string name="tg_whitelist_empty">ℹ️ List is empty (access open to everyone). Click «+» at top right to add trusted Telegram ID.</string>
+    <string name="tg_whitelist_empty">⚠️ List is empty (access denied to everyone). Click «+» at top right or generate a one-time pairing code below.</string>
+    <string name="tg_pair_generate_btn">Generate pairing code</string>
+    <string name="tg_pair_code_hint">Send /pair %1$s to your bot within 5 minutes to bind your Telegram account as the owner.</string>
     <string name="tg_save_btn">Save Telegram Bot Settings</string>
     <string name="tg_saved_success">✅ Telegram bot settings saved successfully!</string>
     <string name="tg_saved_toast">Settings saved!</string>

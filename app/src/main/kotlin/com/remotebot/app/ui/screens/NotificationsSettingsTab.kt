@@ -56,7 +56,6 @@ fun NotificationsSettingsTab(
     val context = LocalContext.current
     val config by configRepo.config.collectAsState()
     val scope = rememberCoroutineScope()
-    val scrollState = rememberScrollState()
 
     var tgForwardSms by remember(config.tgForwardSmsEnabled) { mutableStateOf(config.tgForwardSmsEnabled) }
     var tgForwardCalls by remember(config.tgForwardCallsEnabled) { mutableStateOf(config.tgForwardCallsEnabled) }

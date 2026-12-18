@@ -131,7 +131,9 @@
     <string name="tg_token_placeholder">Bot Token от @BotFather (123456:ABC-DEF...)</string>
     <string name="tg_whitelist_title">2. Белый список (Telegram User ID)</string>
     <string name="tg_whitelist_add">Добавить ID</string>
-    <string name="tg_whitelist_empty">ℹ️ Список пуст (доступ открыт для всех). Нажмите «+» справа вверху, чтобы добавить доверенный Telegram ID.</string>
+    <string name="tg_whitelist_empty">⚠️ Список пуст (доступ закрыт для всех). Нажмите «+» справа вверху или сгенерируйте одноразовый код привязки ниже.</string>
+    <string name="tg_pair_generate_btn">Сгенерировать код привязки</string>
+    <string name="tg_pair_code_hint">Отправьте боту команду /pair %1$s в течение 5 минут, чтобы привязать ваш Telegram-аккаунт владельцем.</string>
     <string name="tg_save_btn">Сохранить настройки Telegram-бота</string>
     <string name="tg_saved_success">✅ Настройки Telegram-бота успешно сохранены!</string>
     <string name="tg_saved_toast">Настройки сохранены!</string>

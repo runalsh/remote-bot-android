@@ -29,6 +29,7 @@ import com.remotebot.core.common.notifications.DefaultNotificationRepository
 import com.remotebot.core.common.notifications.NotificationListenerBridge
 import com.remotebot.core.common.provider.DefaultPermissionsStatusProvider
 import com.remotebot.core.common.root.DefaultRootStatusProvider
+import com.remotebot.core.common.security.OwnerPairingManager
 import com.remotebot.core.common.telephony.DefaultTelephonyRepository
 import com.remotebot.core.common.tracker.ActiveOperationsTracker
 import com.remotebot.core.network.di.networkModule
@@ -63,6 +64,7 @@ val appModule =
         single { CoroutineScope(SupervisorJob() + Dispatchers.Default) }
 
         single { AppLogger(androidContext()) }
+        single { OwnerPairingManager() }
         single { ActiveOperationsTracker(get()) }
         single { BackupManager() }
         single<RootStatusProvider> { DefaultRootStatusProvider(get()) }
@@ -111,7 +113,10 @@ val appModule =
         }
 
         single<CommandDispatcher> {
-            DefaultCommandDispatcher(get()).apply {
+            DefaultCommandDispatcher(
+                configRepository = get(),
+                ownerPairingManager = get(),
+            ).apply {
                 registerHandler(
                     BaseCommandsHandler(
                         rootStatusProvider = get(),
@@ -190,6 +195,8 @@ val appModule =
 
         single<PushWakeupHandler> { get<TelegramBotEngine>() }
         single {
+            val statePrefs =
+                get<android.content.Context>().getSharedPreferences("remotebot_state", android.content.Context.MODE_PRIVATE)
             TelegramBotEngine(
                 apiClient = get(),
                 dispatcher = get(),
@@ -202,6 +209,8 @@ val appModule =
                 cameraRepository = get(),
                 audioRepository = get(),
                 logger = get(),
+                getSavedUpdateId = { statePrefs.getLong("last_update_id", 0L) },
+                saveUpdateId = { id -> statePrefs.edit().putLong("last_update_id", id).apply() },
             )
         }
     }

@@ -92,7 +92,7 @@ data class BotConfig(
         userId: Long,
         eventType: SubscriptionEventType,
     ): Boolean {
-        if (allowedUserIds.isNotEmpty() && !allowedUserIds.contains(userId)) {
+        if (allowedUserIds.isEmpty() || !allowedUserIds.contains(userId)) {
             return false
         }
         val sub = userSubscriptions[userId]

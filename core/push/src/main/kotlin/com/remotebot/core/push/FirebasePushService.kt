@@ -40,19 +40,23 @@ class FirebasePushService : FirebaseMessagingService() {
 
         if (action == "wakeup" || action == "update") {
             if (!updateJson.isNullOrBlank()) {
-                scope.launch {
-                    try {
-                        val update = json.decodeFromString<TgUpdate>(updateJson)
-                        wakeupHandler.processPushUpdate(update)
-                    } catch (e: Exception) {
-                        logger.e("FCM", "Failed to parse TgUpdate from push: ${e.localizedMessage}", e)
-                    }
+                kotlinx.coroutines.runBlocking {
+                    kotlinx.coroutines.withTimeoutOrNull(9_000L) {
+                        try {
+                            val update = json.decodeFromString<TgUpdate>(updateJson)
+                            wakeupHandler.processPushUpdate(update)
+                        } catch (e: Exception) {
+                            logger.e("FCM", "Failed to parse TgUpdate from push: ${e.localizedMessage}", e)
+                        }
+                    } ?: logger.w("FCM", "Timed out processing FCM push update_id=$updateIdStr")
                 }
             } else if (updateIdStr != null) {
                 val updateId = updateIdStr.toLongOrNull() ?: 0L
                 if (updateId > 0) {
-                    scope.launch {
-                        wakeupHandler.handlePushWakeup(updateId)
+                    kotlinx.coroutines.runBlocking {
+                        kotlinx.coroutines.withTimeoutOrNull(9_000L) {
+                            wakeupHandler.handlePushWakeup(updateId)
+                        } ?: logger.w("FCM", "Timed out handling FCM wakeup update_id=$updateId")
                     }
                 }
             }

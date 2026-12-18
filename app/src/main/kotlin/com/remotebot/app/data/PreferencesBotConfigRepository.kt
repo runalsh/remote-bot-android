@@ -329,7 +329,7 @@ class PreferencesBotConfigRepository(
 
     override fun isUserAllowed(userId: Long): Boolean {
         val allowed = _config.value.allowedUserIds
-        return allowed.isEmpty() || allowed.contains(userId)
+        return allowed.isNotEmpty() && allowed.contains(userId)
     }
 
     override fun isPhoneAllowed(phone: String): Boolean {

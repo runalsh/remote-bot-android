@@ -39,6 +39,8 @@ class TelegramBotEngine(
     private val cameraRepository: CameraRepository? = null,
     private val audioRepository: com.remotebot.domain.repository.AudioRepository? = null,
     private val logger: AppLogger? = null,
+    private val getSavedUpdateId: () -> Long = { 0L },
+    private val saveUpdateId: (Long) -> Unit = {},
 ) : PushWakeupHandler {
     private val strings
         get() =
@@ -49,7 +51,26 @@ class TelegramBotEngine(
     private var pollingJob: Job? = null
     private var eventObserversJob: Job? = null
     private val isRunning = AtomicBoolean(false)
-    private var lastUpdateId = 0L
+    @Volatile
+    private var lastUpdateId = getSavedUpdateId()
+    private val updateIdLock = Any()
+
+    private fun advanceUpdateId(updateId: Long): Boolean {
+        if (updateId <= 0L) return true
+        val shouldProcess: Boolean
+        synchronized(updateIdLock) {
+            if (lastUpdateId > 0L && updateId <= lastUpdateId) {
+                shouldProcess = false
+            } else {
+                lastUpdateId = updateId
+                shouldProcess = true
+            }
+        }
+        if (shouldProcess) {
+            saveUpdateId(updateId)
+        }
+        return shouldProcess
+    }
     private val activeChatIds = ConcurrentHashMap.newKeySet<Long>()
     private val resultSender = TelegramResultSender(apiClient, logger, configRepository)
 
@@ -112,8 +133,9 @@ class TelegramBotEngine(
                         errorBackoffMs = 1000L // Reset backoff after a successful request
 
                         for (update in updates) {
-                            lastUpdateId = maxOf(lastUpdateId, update.updateId)
-                            processUpdate(update)
+                            if (advanceUpdateId(update.updateId)) {
+                                processUpdate(update)
+                            }
                         }
                     } catch (e: Exception) {
                         logger?.e("TelegramEngine", "Polling failure: ${e.message}", e)
@@ -133,18 +155,42 @@ class TelegramBotEngine(
     }
 
     /**
-     * Direct processing of update from FCM Data Push
+     * Direct processing of update from FCM/HMS Data Push (with update_id deduplication)
      */
     override suspend fun processPushUpdate(update: TgUpdate) {
+        if (!advanceUpdateId(update.updateId)) {
+            logger?.d("TelegramEngine", "Skipping duplicate Push Update id=${update.updateId} (lastUpdateId=$lastUpdateId)")
+            return
+        }
         logger?.i("TelegramEngine", "⚡ Processing Push Update id=${update.updateId}")
         processUpdate(update)
     }
 
     /**
-     * Handle wakeup triggered by FCM Data Push signal (wake up)
+     * Handle wakeup triggered by FCM/HMS Data Push signal without embedded update_json
      */
     override suspend fun handlePushWakeup(targetUpdateId: Long) {
-        logger?.i("TelegramEngine", "FCM Push wakeup update_id=$targetUpdateId")
+        logger?.i("TelegramEngine", "Push wakeup update_id=$targetUpdateId (lastUpdateId=$lastUpdateId)")
+        val config = configRepository.config.value
+        if (!config.telegramBotEnabled || config.botToken.isBlank()) {
+            logger?.d("TelegramEngine", "Push wakeup ignored: bot disabled or token empty")
+            return
+        }
+        if (targetUpdateId > 0L && lastUpdateId > 0L && targetUpdateId <= lastUpdateId) {
+            logger?.d("TelegramEngine", "Push wakeup skipped: update_id=$targetUpdateId already processed")
+            return
+        }
+        try {
+            val updates = apiClient.getUpdates(offset = lastUpdateId + 1, timeoutSeconds = 0)
+            logger?.i("TelegramEngine", "Push wakeup fetched ${updates.size} update(s)")
+            for (update in updates) {
+                if (advanceUpdateId(update.updateId)) {
+                    processUpdate(update)
+                }
+            }
+        } catch (e: Exception) {
+            logger?.e("TelegramEngine", "Push wakeup getUpdates failed: ${e.message}", e)
+        }
     }
 
     private suspend fun processUpdate(update: TgUpdate) {

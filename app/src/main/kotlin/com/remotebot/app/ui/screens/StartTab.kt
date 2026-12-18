@@ -33,7 +33,9 @@ import com.remotebot.core.common.logger.AppLogger
 import com.remotebot.domain.model.BotLanguage
 import com.remotebot.domain.provider.RootStatusProvider
 import com.remotebot.domain.repository.BotConfigRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun StartTab(
@@ -77,10 +79,14 @@ fun StartTab(
         }
     }
 
-    val (grantedCount, totalCount) =
-        remember(refreshTrigger, isRootGranted) {
-            PermissionsChecker.getGrantedAndTotalCount(context, isRootGranted)
-        }
+    var permissionCounts by remember { mutableStateOf(0 to 0) }
+    LaunchedEffect(refreshTrigger, isRootGranted) {
+        permissionCounts =
+            withContext(Dispatchers.IO) {
+                PermissionsChecker.getGrantedAndTotalCount(context, isRootGranted)
+            }
+    }
+    val (grantedCount, totalCount) = permissionCounts
 
     LaunchedEffect(Unit) {
         rootProvider.checkRoot(forceRefresh = false)

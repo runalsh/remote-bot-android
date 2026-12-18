@@ -61,8 +61,14 @@ class TelephonyEventForwarder(
     }
 
     fun start(scope: CoroutineScope) {
-        // 1. Incoming SMS
+        // 1. Incoming SMS (drain any buffered events received before service started)
         scope.launch {
+            val pending = SmsReceiver.drainPendingEvents()
+            for (event in pending) {
+                if (isRunning()) {
+                    handleIncomingSms(event)
+                }
+            }
             SmsReceiver.smsEvents.collect { event ->
                 if (!isRunning()) return@collect
                 handleIncomingSms(event)

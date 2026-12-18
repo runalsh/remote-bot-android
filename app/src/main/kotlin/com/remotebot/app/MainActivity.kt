@@ -33,8 +33,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +66,7 @@ import com.remotebot.app.util.AppLocaleManager
 import com.remotebot.channels.telegram.api.TelegramApiClient
 import com.remotebot.core.common.backup.BackupManager
 import com.remotebot.core.common.logger.AppLogger
+import com.remotebot.core.common.security.OwnerPairingManager
 import com.remotebot.core.common.tracker.ActiveOperationsTracker
 import com.remotebot.domain.model.LogLevel
 import com.remotebot.domain.provider.RootStatusProvider
@@ -73,6 +76,8 @@ import com.remotebot.domain.repository.FileManagerRepository
 import com.remotebot.domain.repository.LocationRepository
 import com.remotebot.domain.repository.NotificationRepository
 import com.remotebot.domain.repository.ProxyConfigRepository
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.koin.android.ext.android.inject
 
@@ -81,6 +86,7 @@ class MainActivity : ComponentActivity() {
     private val proxyRepository: ProxyConfigRepository by inject()
     private val telegramApiClient: TelegramApiClient by inject()
     private val appLogger: AppLogger by inject()
+    private val ownerPairingManager: OwnerPairingManager by inject()
     private val operationsTracker: ActiveOperationsTracker by inject()
     private val backupManager: BackupManager by inject()
     private val rootStatusProvider: RootStatusProvider by inject()
@@ -107,6 +113,7 @@ class MainActivity : ComponentActivity() {
                         proxyRepo = proxyRepository,
                         apiClient = telegramApiClient,
                         logger = appLogger,
+                        pairingManager = ownerPairingManager,
                         operationsTracker = operationsTracker,
                         backupManager = backupManager,
                         rootProvider = rootStatusProvider,
@@ -143,6 +150,7 @@ fun MainScreen(
     proxyRepo: ProxyConfigRepository,
     apiClient: TelegramApiClient,
     logger: AppLogger,
+    pairingManager: OwnerPairingManager,
     operationsTracker: ActiveOperationsTracker,
     backupManager: BackupManager,
     rootProvider: RootStatusProvider,
@@ -154,8 +162,11 @@ fun MainScreen(
     onStartService: () -> Unit,
     onStopService: () -> Unit,
 ) {
-    val config by configRepo.config.collectAsState()
-    val isDebugEnabled = config.isDebugModeEnabled
+    val isDebugEnabled by
+        remember(configRepo) {
+            configRepo.config.map { it.isDebugModeEnabled }.distinctUntilChanged()
+        }.collectAsState(initial = configRepo.config.value.isDebugModeEnabled)
+    val stateHolder = rememberSaveableStateHolder()
 
     var tabHistory by rememberSaveable { mutableStateOf(listOf(0)) }
     val selectedTab = tabHistory.lastOrNull() ?: 0
@@ -355,48 +366,50 @@ fun MainScreen(
                             .weight(1f)
                             .fillMaxWidth(),
                 ) {
-                    when (safeSelectedTab) {
-                        0 ->
-                            StartTab(
-                                onStartService = onStartService,
-                                onStopService = onStopService,
-                                onNavigateToPermissions = { navigateToTab(1) },
-                                logger = logger,
-                                rootProvider = rootProvider,
-                                configRepo = configRepo,
-                            )
-                        1 -> PermissionsTab(logger = logger, rootProvider = rootProvider)
-                        2 -> ActiveTasksTab(operationsTracker = operationsTracker, logger = logger)
-                        3 -> TelegramSettingsTab(configRepo, apiClient, logger)
-                        4 -> SmsSettingsTab(configRepo, logger)
-                        5 -> NotificationsSettingsTab(configRepo, appManagerRepo, logger)
-                        6 -> FcmSettingsTab(configRepo, apiClient, logger)
-                        7 -> ProxySettingsTab(configRepo, proxyRepo, apiClient, logger)
-                        8 ->
-                            LogsTab(
-                                logger = logger,
-                                enabledLevelNames = logEnabledLevels,
-                                onLevelsChange = { logEnabledLevels = it },
-                            )
-                        9 -> BackupTab(configRepo, proxyRepo, backupManager, logger)
-                        10 ->
-                            AboutTab(
-                                configRepo = configRepo,
-                                onNavigateToDebug = { navigateToTab(11) },
-                            )
-                        11 ->
-                            DebugTab(
-                                configRepo = configRepo,
-                                proxyRepo = proxyRepo,
-                                apiClient = apiClient,
-                                poolManager = poolManager,
-                                notificationRepo = notificationRepo,
-                                fileManagerRepo = fileManagerRepo,
-                                locationRepo = locationRepo,
-                                rootProvider = rootProvider,
-                                logger = logger,
-                                onExitDebugMode = { navigateToTab(10) },
-                            )
+                    stateHolder.SaveableStateProvider(safeSelectedTab) {
+                        when (safeSelectedTab) {
+                            0 ->
+                                StartTab(
+                                    onStartService = onStartService,
+                                    onStopService = onStopService,
+                                    onNavigateToPermissions = { navigateToTab(1) },
+                                    logger = logger,
+                                    rootProvider = rootProvider,
+                                    configRepo = configRepo,
+                                )
+                            1 -> PermissionsTab(logger = logger, rootProvider = rootProvider)
+                            2 -> ActiveTasksTab(operationsTracker = operationsTracker, logger = logger)
+                            3 -> TelegramSettingsTab(configRepo, apiClient, logger, pairingManager)
+                            4 -> SmsSettingsTab(configRepo, logger)
+                            5 -> NotificationsSettingsTab(configRepo, appManagerRepo, logger)
+                            6 -> FcmSettingsTab(configRepo, apiClient, logger)
+                            7 -> ProxySettingsTab(configRepo, proxyRepo, apiClient, logger)
+                            8 ->
+                                LogsTab(
+                                    logger = logger,
+                                    enabledLevelNames = logEnabledLevels,
+                                    onLevelsChange = { logEnabledLevels = it },
+                                )
+                            9 -> BackupTab(configRepo, proxyRepo, backupManager, logger)
+                            10 ->
+                                AboutTab(
+                                    configRepo = configRepo,
+                                    onNavigateToDebug = { navigateToTab(11) },
+                                )
+                            11 ->
+                                DebugTab(
+                                    configRepo = configRepo,
+                                    proxyRepo = proxyRepo,
+                                    apiClient = apiClient,
+                                    poolManager = poolManager,
+                                    notificationRepo = notificationRepo,
+                                    fileManagerRepo = fileManagerRepo,
+                                    locationRepo = locationRepo,
+                                    rootProvider = rootProvider,
+                                    logger = logger,
+                                    onExitDebugMode = { navigateToTab(10) },
+                                )
+                        }
                     }
                 }
             }

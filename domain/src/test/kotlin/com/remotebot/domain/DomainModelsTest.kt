@@ -813,7 +813,7 @@ class DomainModelsTest {
 
         val config =
             BotConfig(
-                allowedUserIds = emptySet(), // Open mode (whitelist is empty)
+                allowedUserIds = emptySet(), // Fail-closed: empty whitelist denies everyone
                 userSubscriptions =
                     mapOf(
                         customUserId to
@@ -822,22 +822,20 @@ class DomainModelsTest {
                                 receiveNotifications = false,
                                 receiveSms = false,
                                 receiveCalls = false,
-                                receiveSystem = true, // System events only
+                                receiveSystem = true,
                             ),
                     ),
             )
 
-        // User without explicit entry receives standard set: Notif, SMS, Calls
-        assertTrue(config.isUserSubscribedTo(openUserId, SubscriptionEventType.NOTIFICATIONS))
-        assertTrue(config.isUserSubscribedTo(openUserId, SubscriptionEventType.SMS))
-        assertTrue(config.isUserSubscribedTo(openUserId, SubscriptionEventType.CALLS))
+        assertFalse(config.isUserSubscribedTo(openUserId, SubscriptionEventType.NOTIFICATIONS))
+        assertFalse(config.isUserSubscribedTo(openUserId, SubscriptionEventType.SMS))
+        assertFalse(config.isUserSubscribedTo(openUserId, SubscriptionEventType.CALLS))
         assertFalse(config.isUserSubscribedTo(openUserId, SubscriptionEventType.SYSTEM))
 
-        // User with explicit subscription receives only subscribed types
         assertFalse(config.isUserSubscribedTo(customUserId, SubscriptionEventType.NOTIFICATIONS))
         assertFalse(config.isUserSubscribedTo(customUserId, SubscriptionEventType.SMS))
         assertFalse(config.isUserSubscribedTo(customUserId, SubscriptionEventType.CALLS))
-        assertTrue(config.isUserSubscribedTo(customUserId, SubscriptionEventType.SYSTEM))
+        assertFalse(config.isUserSubscribedTo(customUserId, SubscriptionEventType.SYSTEM))
     }
 
     @Test

@@ -202,218 +202,230 @@ fun PermissionsTab(
         rootProvider.checkRoot(forceRefresh = true)
     }
 
-    val isInstallAppsGranted =
-        remember(refreshTrigger) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.packageManager.canRequestPackageInstalls()
-            } else {
-                true
-            }
-        }
+    var permState by remember { mutableStateOf(PermissionsUiState()) }
 
-    val isManageStorageGranted =
-        remember(refreshTrigger) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                Environment.isExternalStorageManager()
-            } else {
-                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-            }
-        }
-
-    val isWriteSettingsGranted =
-        remember(refreshTrigger) {
-            try {
-                Settings.System.canWrite(context)
-            } catch (_: Exception) {
-                false
-            }
-        }
-
-    val isOverlayGranted =
-        remember(refreshTrigger) {
-            try {
-                Settings.canDrawOverlays(context)
-            } catch (_: Exception) {
-                false
-            }
-        }
-
-    val isAccessibilityGranted =
-        remember(refreshTrigger) {
-            var isEnabled = false
-            try {
-                val enabledServices =
-                    Settings.Secure.getString(
-                        context.contentResolver,
-                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-                    ) ?: ""
-                val colonSplitter = TextUtils.SimpleStringSplitter(':')
-                colonSplitter.setString(enabledServices)
-                val expectedSimpleName = com.remotebot.app.service.RemoteBotAccessibilityService::class.java.simpleName
-                while (colonSplitter.hasNext()) {
-                    val componentName = colonSplitter.next()
-                    if (componentName.contains(context.packageName) && componentName.contains(expectedSimpleName)) {
-                        isEnabled = true
-                        break
+    LaunchedEffect(refreshTrigger, isRootGranted) {
+        val loaded =
+            withContext(Dispatchers.IO) {
+                val isInstallApps =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        context.packageManager.canRequestPackageInstalls()
+                    } else {
+                        true
                     }
-                }
-            } catch (_: Exception) {
-            }
-            isEnabled
-        }
 
-    // 2. Confidential data and communications
-    val isNotifListenerGranted =
-        remember(refreshTrigger) {
-            val inCompat = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
-            if (inCompat) return@remember true
-            try {
-                val enabledListeners =
-                    Settings.Secure.getString(
-                        context.contentResolver,
-                        "enabled_notification_listeners",
-                    ) ?: ""
-                enabledListeners.split(":").any { it.startsWith("${context.packageName}/") }
-            } catch (_: Exception) {
-                false
-            }
-        }
+                val isManageStorage =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        Environment.isExternalStorageManager()
+                    } else {
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                            PackageManager.PERMISSION_GRANTED
+                    }
 
-    val isSmsGranted =
-        remember(refreshTrigger) {
-            val sendGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
-            val recvGranted =
-                ContextCompat.checkSelfPermission(context, Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED
-            sendGranted && recvGranted
-        }
-
-    val isCallsGranted =
-        remember(refreshTrigger) {
-            val callGranted =
-                ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
-            val readCallLog =
-                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED
-            val readPhoneState =
-                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
-            callGranted && readCallLog && readPhoneState
-        }
-
-    val isDndGranted =
-        remember(refreshTrigger) {
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-            nm?.isNotificationPolicyAccessGranted == true
-        }
-
-    // 3. Multimedia and sensors (Camera, Audio, Location, Network)
-    val isCameraGranted =
-        remember(refreshTrigger) {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-        }
-
-    val isMicGranted =
-        remember(refreshTrigger) {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        }
-
-    val isLocationGranted =
-        remember(refreshTrigger) {
-            val fine =
-                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-            val coarse =
-                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-            fine || coarse
-        }
-
-    val isContactsGranted =
-        remember(refreshTrigger) {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
-        }
-
-    val isBatteryIgnored =
-        remember(refreshTrigger) {
-            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-            pm?.isIgnoringBatteryOptimizations(context.packageName) == true
-        }
-
-    val isPostNotifGranted =
-        remember(refreshTrigger) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-            } else {
-                NotificationManagerCompat.from(context).areNotificationsEnabled()
-            }
-        }
-
-    val isPhotosGranted =
-        remember(refreshTrigger) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val img =
-                    ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
-                val vid =
-                    ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
-                img || vid
-            } else {
-                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-            }
-        }
-
-    val isAudioMediaGranted =
-        remember(refreshTrigger) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED
-            } else {
-                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-            }
-        }
-
-    val isBluetoothGranted =
-        remember(refreshTrigger) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-            } else {
-                ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH) == PackageManager.PERMISSION_GRANTED
-            }
-        }
-
-    val isUnrestrictedDataGranted =
-        remember(refreshTrigger) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                val uid = context.applicationInfo.uid
-                if (isRootGranted) {
+                val isWriteSettings =
                     try {
-                        val res = Shell.cmd("cmd netpolicy list restrict-background-whitelist").exec()
-                        if (res.isSuccess && res.out.any { line -> line.trim() == uid.toString() || line.contains(uid.toString()) }) {
-                            return@remember true
-                        }
+                        Settings.System.canWrite(context)
                     } catch (_: Exception) {
+                        false
                     }
-                }
-                try {
-                    val netPolicyManagerClass = Class.forName("android.net.NetworkPolicyManager")
-                    val getServiceMethod = netPolicyManagerClass.getMethod("from", Context::class.java)
-                    val netPolicyManager = getServiceMethod.invoke(null, context)
-                    val isUidWhitelistedMethod =
-                        netPolicyManagerClass.getMethod(
-                            "isUidRestrictedOnMeteredNetworks",
-                            Int::class.javaPrimitiveType,
-                        )
-                    val isRestricted = isUidWhitelistedMethod.invoke(netPolicyManager, uid) as? Boolean
-                    if (isRestricted == false) {
-                        return@remember true
+
+                val isOverlay =
+                    try {
+                        Settings.canDrawOverlays(context)
+                    } catch (_: Exception) {
+                        false
                     }
-                } catch (_: Exception) {
-                }
-                try {
-                    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-                    val status = cm?.restrictBackgroundStatus ?: ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED
-                    status != ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
-                } catch (_: Exception) {
-                    true
-                }
-            } else {
-                true
+
+                val isAccessibility =
+                    try {
+                        var enabled = false
+                        val enabledServices =
+                            Settings.Secure.getString(
+                                context.contentResolver,
+                                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                            ) ?: ""
+                        val colonSplitter = TextUtils.SimpleStringSplitter(':')
+                        colonSplitter.setString(enabledServices)
+                        val expectedSimpleName = com.remotebot.app.service.RemoteBotAccessibilityService::class.java.simpleName
+                        while (colonSplitter.hasNext()) {
+                            val componentName = colonSplitter.next()
+                            if (componentName.contains(context.packageName) && componentName.contains(expectedSimpleName)) {
+                                enabled = true
+                                break
+                            }
+                        }
+                        enabled
+                    } catch (_: Exception) {
+                        false
+                    }
+
+                val isNotifListener =
+                    if (NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)) {
+                        true
+                    } else {
+                        try {
+                            val enabledListeners =
+                                Settings.Secure.getString(
+                                    context.contentResolver,
+                                    "enabled_notification_listeners",
+                                ) ?: ""
+                            enabledListeners.split(":").any { it.startsWith("${context.packageName}/") }
+                        } catch (_: Exception) {
+                            false
+                        }
+                    }
+
+                val isSms =
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED
+
+                val isCalls =
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
+
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                val isDnd = nm?.isNotificationPolicyAccessGranted == true
+
+                val isCamera =
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+                val isMic =
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+                val isLocation =
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+                        PackageManager.PERMISSION_GRANTED ||
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+                        PackageManager.PERMISSION_GRANTED
+
+                val isContacts =
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                val isBattery = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+
+                val isPostNotif =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                            PackageManager.PERMISSION_GRANTED
+                    } else {
+                        NotificationManagerCompat.from(context).areNotificationsEnabled()
+                    }
+
+                val isPhotos =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) ==
+                            PackageManager.PERMISSION_GRANTED ||
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) ==
+                            PackageManager.PERMISSION_GRANTED
+                    } else {
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                            PackageManager.PERMISSION_GRANTED
+                    }
+
+                val isAudioMedia =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) ==
+                            PackageManager.PERMISSION_GRANTED
+                    } else {
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                            PackageManager.PERMISSION_GRANTED
+                    }
+
+                val isBluetooth =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
+                            PackageManager.PERMISSION_GRANTED
+                    } else {
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH) == PackageManager.PERMISSION_GRANTED
+                    }
+
+                val isUnrestrictedData =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        val uid = context.applicationInfo.uid
+                        var granted: Boolean? = null
+                        if (isRootGranted) {
+                            try {
+                                val res = Shell.cmd("cmd netpolicy list restrict-background-whitelist").exec()
+                                if (res.isSuccess && res.out.any { line -> line.trim() == uid.toString() || line.contains(uid.toString()) }) {
+                                    granted = true
+                                }
+                            } catch (_: Exception) {
+                            }
+                        }
+                        if (granted == null) {
+                            try {
+                                val netPolicyManagerClass = Class.forName("android.net.NetworkPolicyManager")
+                                val getServiceMethod = netPolicyManagerClass.getMethod("from", Context::class.java)
+                                val netPolicyManager = getServiceMethod.invoke(null, context)
+                                val isUidWhitelistedMethod =
+                                    netPolicyManagerClass.getMethod(
+                                        "isUidRestrictedOnMeteredNetworks",
+                                        Int::class.javaPrimitiveType,
+                                    )
+                                val isRestricted = isUidWhitelistedMethod.invoke(netPolicyManager, uid) as? Boolean
+                                if (isRestricted == false) {
+                                    granted = true
+                                }
+                            } catch (_: Exception) {
+                            }
+                        }
+                        granted ?: try {
+                            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                            val status = cm?.restrictBackgroundStatus ?: ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED
+                            status != ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
+                        } catch (_: Exception) {
+                            true
+                        }
+                    } else {
+                        true
+                    }
+
+                PermissionsUiState(
+                    isInstallAppsGranted = isInstallApps,
+                    isManageStorageGranted = isManageStorage,
+                    isWriteSettingsGranted = isWriteSettings,
+                    isOverlayGranted = isOverlay,
+                    isAccessibilityGranted = isAccessibility,
+                    isNotifListenerGranted = isNotifListener,
+                    isSmsGranted = isSms,
+                    isCallsGranted = isCalls,
+                    isDndGranted = isDnd,
+                    isCameraGranted = isCamera,
+                    isMicGranted = isMic,
+                    isLocationGranted = isLocation,
+                    isContactsGranted = isContacts,
+                    isBatteryIgnored = isBattery,
+                    isPostNotifGranted = isPostNotif,
+                    isPhotosGranted = isPhotos,
+                    isAudioMediaGranted = isAudioMedia,
+                    isBluetoothGranted = isBluetooth,
+                    isUnrestrictedDataGranted = isUnrestrictedData,
+                )
             }
-        }
+        permState = loaded
+    }
+
+    val isInstallAppsGranted = permState.isInstallAppsGranted
+    val isManageStorageGranted = permState.isManageStorageGranted
+    val isWriteSettingsGranted = permState.isWriteSettingsGranted
+    val isOverlayGranted = permState.isOverlayGranted
+    val isAccessibilityGranted = permState.isAccessibilityGranted
+    val isNotifListenerGranted = permState.isNotifListenerGranted
+    val isSmsGranted = permState.isSmsGranted
+    val isCallsGranted = permState.isCallsGranted
+    val isDndGranted = permState.isDndGranted
+    val isCameraGranted = permState.isCameraGranted
+    val isMicGranted = permState.isMicGranted
+    val isLocationGranted = permState.isLocationGranted
+    val isContactsGranted = permState.isContactsGranted
+    val isBatteryIgnored = permState.isBatteryIgnored
+    val isPostNotifGranted = permState.isPostNotifGranted
+    val isPhotosGranted = permState.isPhotosGranted
+    val isAudioMediaGranted = permState.isAudioMediaGranted
+    val isBluetoothGranted = permState.isBluetoothGranted
+    val isUnrestrictedDataGranted = permState.isUnrestrictedDataGranted
 
     val permissionItems =
         listOf(
@@ -736,3 +748,25 @@ fun PermissionsTab(
         )
     }
 }
+
+private data class PermissionsUiState(
+    val isInstallAppsGranted: Boolean = false,
+    val isManageStorageGranted: Boolean = false,
+    val isWriteSettingsGranted: Boolean = false,
+    val isOverlayGranted: Boolean = false,
+    val isAccessibilityGranted: Boolean = false,
+    val isNotifListenerGranted: Boolean = false,
+    val isSmsGranted: Boolean = false,
+    val isCallsGranted: Boolean = false,
+    val isDndGranted: Boolean = false,
+    val isCameraGranted: Boolean = false,
+    val isMicGranted: Boolean = false,
+    val isLocationGranted: Boolean = false,
+    val isContactsGranted: Boolean = false,
+    val isBatteryIgnored: Boolean = false,
+    val isPostNotifGranted: Boolean = false,
+    val isPhotosGranted: Boolean = false,
+    val isAudioMediaGranted: Boolean = false,
+    val isBluetoothGranted: Boolean = false,
+    val isUnrestrictedDataGranted: Boolean = false,
+)

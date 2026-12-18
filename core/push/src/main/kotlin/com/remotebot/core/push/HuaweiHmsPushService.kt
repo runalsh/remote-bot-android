@@ -54,21 +54,25 @@ class HuaweiHmsPushService : HmsMessageService() {
             if (!updateJson.isNullOrBlank()) {
                 logger.d("HMS", "Processing update_json via PushWakeupHandler (length=${updateJson.length})...")
                 logger.t("HMS", "Raw update_json payload: $updateJson")
-                scope.launch {
-                    try {
-                        val update = json.decodeFromString<TgUpdate>(updateJson)
-                        logger.i("HMS", "TgUpdate decoded successfully: update_id=${update.updateId}, handing off to PushWakeupHandler")
-                        wakeupHandler.processPushUpdate(update)
-                    } catch (e: Exception) {
-                        logger.e("HMS", "Failed to parse TgUpdate from HMS push: ${e.localizedMessage}", e)
-                    }
+                kotlinx.coroutines.runBlocking {
+                    kotlinx.coroutines.withTimeoutOrNull(9_000L) {
+                        try {
+                            val update = json.decodeFromString<TgUpdate>(updateJson)
+                            logger.i("HMS", "TgUpdate decoded successfully: update_id=${update.updateId}, handing off to PushWakeupHandler")
+                            wakeupHandler.processPushUpdate(update)
+                        } catch (e: Exception) {
+                            logger.e("HMS", "Failed to parse TgUpdate from HMS push: ${e.localizedMessage}", e)
+                        }
+                    } ?: logger.w("HMS", "Timed out processing HMS push update_id=$updateIdStr")
                 }
             } else if (updateIdStr != null) {
                 val updateId = updateIdStr.toLongOrNull() ?: 0L
                 if (updateId > 0) {
                     logger.i("HMS", "Wakeup signal: update_id=$updateId, waking service...")
-                    scope.launch {
-                        wakeupHandler.handlePushWakeup(updateId)
+                    kotlinx.coroutines.runBlocking {
+                        kotlinx.coroutines.withTimeoutOrNull(9_000L) {
+                            wakeupHandler.handlePushWakeup(updateId)
+                        } ?: logger.w("HMS", "Timed out handling HMS wakeup update_id=$updateId")
                     }
                 } else {
                     logger.w("HMS", "Invalid update_id in wakeup packet: $updateIdStr")

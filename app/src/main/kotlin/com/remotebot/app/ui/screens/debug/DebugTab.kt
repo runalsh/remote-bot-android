@@ -252,6 +252,29 @@ fun DebugTab(
 // -------------------------------------------------------------
 // Block 0: System resource profiler (Memory, CPU, Network, Disk)
 // -------------------------------------------------------------
+private data class DebugResourceMetrics(
+    val usedJavaHeapMb: Long = 0L,
+    val maxJavaHeapMb: Long = 0L,
+    val nativeHeapAllocMb: Long = 0L,
+    val nativeHeapSizeMb: Long = 0L,
+    val pssKb: Long = 0L,
+    val pssMb: Long = 0L,
+    val availRamMb: Long = 0L,
+    val totalRamMb: Long = 0L,
+    val lowMemory: Boolean = false,
+    val activeThreads: Int = 0,
+    val processCpuTimeFormatted: String = "—",
+    val appRxBytes: Long = 0L,
+    val appTxBytes: Long = 0L,
+    val totalRxBytes: Long = 0L,
+    val totalTxBytes: Long = 0L,
+    val appInternalFilesMb: Double = 0.0,
+    val appCacheMb: Double = 0.0,
+    val appDbMb: Double = 0.0,
+    val diskFreeGb: Double = 0.0,
+    val diskTotalGb: Double = 0.0,
+)
+
 @Composable
 private fun DebugResourcesProfilerCard(
     context: Context,
@@ -260,79 +283,129 @@ private fun DebugResourcesProfilerCard(
     val context = LocalContext.current
     var refreshKey by remember { mutableStateOf(0) }
 
-    // Memory metrics
-    val runtime = Runtime.getRuntime()
-    val usedJavaHeapMb = remember(refreshKey) { (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024) }
-    val maxJavaHeapMb = remember(refreshKey) { runtime.maxMemory() / (1024 * 1024) }
-    val nativeHeapAllocMb = remember(refreshKey) { Debug.getNativeHeapAllocatedSize() / (1024 * 1024) }
-    val nativeHeapSizeMb = remember(refreshKey) { Debug.getNativeHeapSize() / (1024 * 1024) }
-    val pssKb = remember(refreshKey) { Debug.getPss() }
-    val pssMb = remember(refreshKey) { pssKb / 1024 }
-
+    // Memory, CPU, network and storage metrics (loaded off the Main Thread)
+    val runtime = remember { Runtime.getRuntime() }
     val actManager = remember { context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager }
-    val memInfo =
-        remember(refreshKey) {
-            val info = ActivityManager.MemoryInfo()
-            actManager.getMemoryInfo(info)
-            info
-        }
-    val availRamMb = remember(refreshKey) { memInfo.availMem / (1024 * 1024) }
-    val totalRamMb = remember(refreshKey) { memInfo.totalMem / (1024 * 1024) }
-    val usedRamMb = totalRamMb - availRamMb
-
-    // CPU metrics
-    val availableCores = remember { Runtime.getRuntime().availableProcessors() }
-    val activeThreads = remember(refreshKey) { Thread.activeCount() }
+    val availableCores = remember { runtime.availableProcessors() }
     val cpuArch = remember { Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a" }
+    val myUid = remember { Process.myUid() }
 
-    // Real-time memory chart (Phase 13 addition)
+    var metrics by remember { mutableStateOf(DebugResourceMetrics()) }
     var memoryHistory by remember { mutableStateOf<List<Float>>(emptyList()) }
-    LaunchedEffect(refreshKey) {
-        memoryHistory = List(60) { pssMb.toFloat() }
-    }
-    val coroutineScope = rememberCoroutineScope()
-    DisposableEffect(refreshKey) {
-        val interval = 5000L // Periodic update every 5 seconds
-        val job =
-            coroutineScope.launch(Dispatchers.IO) {
-                while (true) {
-                    kotlinx.coroutines.delay(interval)
-                    memoryHistory = (memoryHistory + (Debug.getPss() / 1024f)).takeLast(60)
-                }
-            }
-        onDispose { job.cancel() }
-    }
 
-    // Process CPU Time calculation via /proc/self/stat
-    val processCpuTimeFormatted =
-        remember(refreshKey) {
-            try {
-                val statFile = File("/proc/self/stat")
-                if (statFile.exists() && statFile.canRead()) {
-                    val parts = statFile.readText().trim().split("\\s+".toRegex())
-                    if (parts.size >= 15) {
-                        val utime = parts[13].toLongOrNull() ?: 0L
-                        val stime = parts[14].toLongOrNull() ?: 0L
-                        // Divide ticks by 100 Hz (standard sysconf clock tick on Linux)
-                        val totalSec = (utime + stime) / 100.0
-                        String.format(context.getString(R.string.debug_cpu_time), totalSec, utime, stime)
-                    } else {
+    LaunchedEffect(refreshKey) {
+        val loaded =
+            withContext(Dispatchers.IO) {
+                val usedJavaHeapMb = (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024)
+                val maxJavaHeapMb = runtime.maxMemory() / (1024 * 1024)
+                val nativeHeapAllocMb = Debug.getNativeHeapAllocatedSize() / (1024 * 1024)
+                val nativeHeapSizeMb = Debug.getNativeHeapSize() / (1024 * 1024)
+                val pssKb = Debug.getPss()
+                val pssMb = pssKb / 1024
+                val info = ActivityManager.MemoryInfo()
+                actManager.getMemoryInfo(info)
+                val availRamMb = info.availMem / (1024 * 1024)
+                val totalRamMb = info.totalMem / (1024 * 1024)
+                val activeThreads = Thread.activeCount()
+                val cpuTime =
+                    try {
+                        val statFile = File("/proc/self/stat")
+                        if (statFile.exists() && statFile.canRead()) {
+                            val parts = statFile.readText().trim().split("\\s+".toRegex())
+                            if (parts.size >= 15) {
+                                val utime = parts[13].toLongOrNull() ?: 0L
+                                val stime = parts[14].toLongOrNull() ?: 0L
+                                val totalSec = (utime + stime) / 100.0
+                                String.format(context.getString(R.string.debug_cpu_time), totalSec, utime, stime)
+                            } else {
+                                context.getString(R.string.debug_threads_active, activeThreads)
+                            }
+                        } else {
+                            context.getString(R.string.debug_threads_active, activeThreads)
+                        }
+                    } catch (_: Exception) {
                         context.getString(R.string.debug_threads_active, activeThreads)
                     }
-                } else {
-                    context.getString(R.string.debug_threads_active, activeThreads)
-                }
-            } catch (e: Exception) {
-                context.getString(R.string.debug_threads_active, activeThreads)
+                val appRx = TrafficStats.getUidRxBytes(myUid)
+                val appTx = TrafficStats.getUidTxBytes(myUid)
+                val totalRx = TrafficStats.getTotalRxBytes()
+                val totalTx = TrafficStats.getTotalTxBytes()
+                val (filesMb, cacheMb, dbMb) =
+                    try {
+                        val filesSize = context.filesDir?.walkTopDown()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
+                        val cacheSize = context.cacheDir?.walkTopDown()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
+                        val dbDir = context.getDatabasePath("remote_bot.db")?.parentFile
+                        val dbSize = dbDir?.walkTopDown()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
+                        Triple(filesSize / (1024.0 * 1024.0), cacheSize / (1024.0 * 1024.0), dbSize / (1024.0 * 1024.0))
+                    } catch (_: Exception) {
+                        Triple(0.0, 0.0, 0.0)
+                    }
+                val (freeGb, totalGb) =
+                    try {
+                        val stat = StatFs(Environment.getDataDirectory().path)
+                        Pair(
+                            stat.availableBytes / (1024.0 * 1024.0 * 1024.0),
+                            stat.totalBytes / (1024.0 * 1024.0 * 1024.0),
+                        )
+                    } catch (_: Exception) {
+                        Pair(0.0, 0.0)
+                    }
+                DebugResourceMetrics(
+                    usedJavaHeapMb = usedJavaHeapMb,
+                    maxJavaHeapMb = maxJavaHeapMb,
+                    nativeHeapAllocMb = nativeHeapAllocMb,
+                    nativeHeapSizeMb = nativeHeapSizeMb,
+                    pssKb = pssKb,
+                    pssMb = pssMb,
+                    availRamMb = availRamMb,
+                    totalRamMb = totalRamMb,
+                    lowMemory = info.lowMemory,
+                    activeThreads = activeThreads,
+                    processCpuTimeFormatted = cpuTime,
+                    appRxBytes = appRx,
+                    appTxBytes = appTx,
+                    totalRxBytes = totalRx,
+                    totalTxBytes = totalTx,
+                    appInternalFilesMb = filesMb,
+                    appCacheMb = cacheMb,
+                    appDbMb = dbMb,
+                    diskFreeGb = freeGb,
+                    diskTotalGb = totalGb,
+                )
             }
-        }
+        metrics = loaded
+        memoryHistory = List(60) { loaded.pssMb.toFloat() }
+    }
 
-    // Network traffic metrics (Upload / Download via TrafficStats)
-    val myUid = remember { Process.myUid() }
-    val appRxBytes = remember(refreshKey) { TrafficStats.getUidRxBytes(myUid) }
-    val appTxBytes = remember(refreshKey) { TrafficStats.getUidTxBytes(myUid) }
-    val totalRxBytes = remember(refreshKey) { TrafficStats.getTotalRxBytes() }
-    val totalTxBytes = remember(refreshKey) { TrafficStats.getTotalTxBytes() }
+    LaunchedEffect(refreshKey) {
+        val interval = 5000L
+        while (true) {
+            kotlinx.coroutines.delay(interval)
+            val nextPssMb = withContext(Dispatchers.IO) { Debug.getPss() / 1024f }
+            memoryHistory = (memoryHistory + nextPssMb).takeLast(60)
+        }
+    }
+
+    val usedJavaHeapMb = metrics.usedJavaHeapMb
+    val maxJavaHeapMb = metrics.maxJavaHeapMb
+    val nativeHeapAllocMb = metrics.nativeHeapAllocMb
+    val nativeHeapSizeMb = metrics.nativeHeapSizeMb
+    val pssKb = metrics.pssKb
+    val pssMb = metrics.pssMb
+    val availRamMb = metrics.availRamMb
+    val totalRamMb = metrics.totalRamMb
+    val usedRamMb = totalRamMb - availRamMb
+    val activeThreads = metrics.activeThreads
+    val processCpuTimeFormatted = metrics.processCpuTimeFormatted
+    val appRxBytes = metrics.appRxBytes
+    val appTxBytes = metrics.appTxBytes
+    val totalRxBytes = metrics.totalRxBytes
+    val totalTxBytes = metrics.totalTxBytes
+    val appInternalFilesMb = metrics.appInternalFilesMb
+    val appCacheMb = metrics.appCacheMb
+    val appDbMb = metrics.appDbMb
+    val diskFreeGb = metrics.diskFreeGb
+    val diskTotalGb = metrics.diskTotalGb
 
     fun formatBytes(bytes: Long): String {
         if (bytes < 0) return "N/A"
@@ -346,40 +419,6 @@ private fun DebugResourcesProfilerCard(
             else -> context.getString(R.string.debug_fmt_bytes, bytes)
         }
     }
-
-    // Disk, storage, and I/O metrics
-    val (appInternalFilesMb, appCacheMb, appDbMb) =
-        remember(refreshKey) {
-            try {
-                val filesDirSize =
-                    context.filesDir
-                        ?.walkTopDown()
-                        ?.filter { it.isFile }
-                        ?.sumOf { it.length() } ?: 0L
-                val cacheDirSize =
-                    context.cacheDir
-                        ?.walkTopDown()
-                        ?.filter { it.isFile }
-                        ?.sumOf { it.length() } ?: 0L
-                val dbDir = context.getDatabasePath("remote_bot.db")?.parentFile
-                val dbDirSize = dbDir?.walkTopDown()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
-                Triple(filesDirSize / (1024.0 * 1024.0), cacheDirSize / (1024.0 * 1024.0), dbDirSize / (1024.0 * 1024.0))
-            } catch (e: Exception) {
-                Triple(0.0, 0.0, 0.0)
-            }
-        }
-
-    val (diskFreeGb, diskTotalGb) =
-        remember(refreshKey) {
-            try {
-                val stat = StatFs(Environment.getDataDirectory().path)
-                val free = stat.availableBytes / (1024.0 * 1024.0 * 1024.0)
-                val total = stat.totalBytes / (1024.0 * 1024.0 * 1024.0)
-                Pair(free, total)
-            } catch (e: Exception) {
-                Pair(0.0, 0.0)
-            }
-        }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -476,7 +515,7 @@ private fun DebugResourcesProfilerCard(
             )
             MetricRow(
                 title = stringResource(R.string.debug_ram_low_mem),
-                value = if (memInfo.lowMemory) stringResource(R.string.debug_low_mem_yes) else stringResource(R.string.debug_low_mem_no),
+                value = if (metrics.lowMemory) stringResource(R.string.debug_low_mem_yes) else stringResource(R.string.debug_low_mem_no),
             )
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
