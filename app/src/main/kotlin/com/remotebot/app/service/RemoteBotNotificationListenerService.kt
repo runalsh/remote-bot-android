@@ -44,6 +44,7 @@ class RemoteBotNotificationListenerService : NotificationListenerService() {
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         super.onNotificationRemoved(sbn)
         if (sbn != null) {
+            NotificationListenerBridge.removeNotification(sbn)
             com.remotebot.core.common.logger.AppLogger.d(
                 "NotificationListenerService",
                 "Notification removed: pkg=${sbn.packageName}, key=${sbn.key}",

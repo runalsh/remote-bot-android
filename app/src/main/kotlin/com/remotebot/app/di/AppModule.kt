@@ -84,6 +84,9 @@ val appModule =
                 NotificationListenerBridge.notificationConsumer = { sbn ->
                     repo.onNotificationPosted(sbn)
                 }
+                NotificationListenerBridge.notificationRemovedConsumer = { sbn ->
+                    repo.onNotificationRemoved(sbn)
+                }
             }
         }
 

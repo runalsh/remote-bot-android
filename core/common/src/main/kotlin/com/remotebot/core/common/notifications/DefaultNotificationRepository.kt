@@ -33,10 +33,17 @@ class DefaultNotificationRepository(
     private val _notificationEvents = MutableSharedFlow<CapturedNotification>(extraBufferCapacity = 64)
     override val notificationEvents: Flow<CapturedNotification> = _notificationEvents.asSharedFlow()
 
+    companion object {
+        private const val MAX_RECENT_HISTORY = 1000
+        private const val MAX_RECENT_SBN = 50
+        private const val MAX_2FA_SBN = 50
+    }
+
     // Storage for recent notifications by unique shortId (FIFO capacity constrained)
     private val recentNotificationsById = ConcurrentHashMap<String, CapturedNotification>()
     private val recentSbnById = ConcurrentHashMap<String, StatusBarNotification>()
     private val recentIdsQueue = ConcurrentLinkedQueue<String>()
+    private val recentSbnIdsQueue = ConcurrentLinkedQueue<String>()
 
     // Dedicated long-lived cache for interactive 2FA/Action notifications (protected from spam eviction)
     private val active2FaSbnById = ConcurrentHashMap<String, StatusBarNotification>()
@@ -107,6 +114,7 @@ class DefaultNotificationRepository(
         idMapping[shortId] = fullKey
         recentSbnById[shortId] = sbn
         recentIdsQueue.add(shortId)
+        recentSbnIdsQueue.add(shortId)
 
         val hasReply = hasReplyAction(sbn)
         val extractedActions = extractActionButtons(sbn)
@@ -116,7 +124,7 @@ class DefaultNotificationRepository(
             active2FaSbnById[shortId] = sbn
             active2FaSbnById[fullKey] = sbn
             active2FaIdsQueue.add(shortId)
-            while (active2FaIdsQueue.size > 100) {
+            while (active2FaIdsQueue.size > MAX_2FA_SBN) {
                 val oldest2FaId = active2FaIdsQueue.poll() ?: break
                 active2FaSbnById.remove(oldest2FaId)
                 val mappedKey = idMapping[oldest2FaId]
@@ -128,8 +136,16 @@ class DefaultNotificationRepository(
             )
         }
 
-        // Strict FIFO rotation of general history (up to 1000 notifications)
-        while (recentIdsQueue.size > 1000) {
+        // Strict FIFO cap for heavy StatusBarNotification objects (keeps RAM usage low)
+        while (recentSbnIdsQueue.size > MAX_RECENT_SBN) {
+            val oldestSbnKey = recentSbnIdsQueue.poll() ?: break
+            if (!active2FaSbnById.containsKey(oldestSbnKey)) {
+                recentSbnById.remove(oldestSbnKey)
+            }
+        }
+
+        // Strict FIFO rotation of lightweight text history (up to 1000 notifications)
+        while (recentIdsQueue.size > MAX_RECENT_HISTORY) {
             val oldestKey = recentIdsQueue.poll() ?: break
             // Do not remove from recentSbnById if it is an active 2FA notification
             if (!active2FaSbnById.containsKey(oldestKey)) {
@@ -504,10 +520,27 @@ class DefaultNotificationRepository(
         return isMessageCategory || sbn.packageName.contains("sms", ignoreCase = true)
     }
 
+    fun onNotificationRemoved(sbn: StatusBarNotification) {
+        val removedKey = sbn.key
+        active2FaSbnById.remove(removedKey)
+        recentSbnById.remove(removedKey)
+        val matchingIds =
+            idMapping.entries
+                .filter { it.value == removedKey }
+                .map { it.key }
+        for (shortId in matchingIds) {
+            recentSbnById.remove(shortId)
+            active2FaSbnById.remove(shortId)
+            recentSbnIdsQueue.remove(shortId)
+            active2FaIdsQueue.remove(shortId)
+        }
+    }
+
     override suspend fun clearRecentNotifications() {
         recentSbnById.clear()
         recentNotificationsById.clear()
         recentIdsQueue.clear()
+        recentSbnIdsQueue.clear()
         active2FaSbnById.clear()
         active2FaIdsQueue.clear()
         idMapping.clear()
@@ -556,8 +589,15 @@ object NotificationListenerBridge {
     @Volatile
     var notificationConsumer: ((StatusBarNotification) -> Unit)? = null
 
+    @Volatile
+    var notificationRemovedConsumer: ((StatusBarNotification) -> Unit)? = null
+
     fun postNotification(sbn: StatusBarNotification) {
         notificationConsumer?.invoke(sbn)
+    }
+
+    fun removeNotification(sbn: StatusBarNotification) {
+        notificationRemovedConsumer?.invoke(sbn)
     }
 
     fun getActiveNotifications(): Array<StatusBarNotification>? {
