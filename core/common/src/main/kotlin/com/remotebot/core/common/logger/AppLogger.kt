@@ -6,6 +6,8 @@ import com.remotebot.domain.model.LogEntry
 import com.remotebot.domain.model.LogLevel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -44,12 +46,14 @@ class AppLogger(
             val dir = File(it.filesDir, "logs").apply { mkdirs() }
             File(dir, "app_events.log")
         }
-    private val ioScope = CoroutineScope(Dispatchers.IO)
-    private val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.getDefault())
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
 
     init {
         instance = this
-        loadLogsFromDisk()
+        ioScope.launch {
+            loadLogsFromDisk()
+        }
     }
 
     private fun loadLogsFromDisk() {
@@ -58,8 +62,9 @@ class AppLogger(
             val lines = logFile.readLines()
             val loaded = lines.takeLast(maxCapacity).mapNotNull { parseLine(it) }
             synchronized(entries) {
+                val merged = (loaded + entries).takeLast(maxCapacity)
                 entries.clear()
-                entries.addAll(loaded)
+                entries.addAll(merged)
                 _logsFlow.value = ArrayList(entries)
             }
         } catch (e: Exception) {
@@ -195,8 +200,9 @@ class AppLogger(
 
     fun getFormattedLogsForExport(count: Int = Int.MAX_VALUE): String {
         val entries = getLast(count)
+        val formatter = SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault())
         return entries.joinToString("\n") { entry ->
-            val time = java.text.SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault()).format(java.util.Date(entry.timestampMs))
+            val time = formatter.format(Date(entry.timestampMs))
             "$time [${entry.level.name}] ${entry.tag}: ${entry.message}"
         }
     }
