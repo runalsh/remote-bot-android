@@ -368,12 +368,11 @@ class TelegramBotEngine(
                 val tgFile = apiClient.getFile(doc.fileId)
                 val filePath = tgFile.filePath
                 if (filePath != null) {
-                    val bytes = apiClient.downloadFileBytes(filePath)
                     val targetDir =
                         File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "")
                     targetDir.mkdirs()
                     val localApk = File(targetDir, apkName)
-                    localApk.writeBytes(bytes)
+                    apiClient.downloadFileTo(filePath, localApk)
                     resultSender.ensureFileReadable(localApk)
 
                     logger?.i("TelegramEngine", "APK saved to: ${localApk.absolutePath}. Starting installation...")

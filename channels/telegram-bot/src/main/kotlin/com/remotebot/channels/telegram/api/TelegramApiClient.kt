@@ -6,17 +6,24 @@ import com.remotebot.domain.model.TgResponse
 import com.remotebot.domain.model.TgUpdate
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
+import io.ktor.client.request.forms.ChannelProvider
 import io.ktor.client.request.forms.MultiPartFormDataContent
 import io.ktor.client.request.forms.formData
 import io.ktor.client.request.get
 import io.ktor.client.request.parameter
 import io.ktor.client.request.post
+import io.ktor.client.request.prepareGet
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
+import io.ktor.util.cio.readChannel
+import io.ktor.util.cio.writeChannel
+import io.ktor.utils.io.copyAndClose
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 class TelegramApiClient(
     private val httpClient: HttpClient,
@@ -36,6 +43,11 @@ class TelegramApiClient(
     @Volatile
     var lastActiveEndpointUrl: String = "https://api.telegram.org"
         private set
+
+    private val endpointLatencyMs = ConcurrentHashMap<String, Long>()
+
+    private fun fileChannelProvider(file: File): ChannelProvider =
+        ChannelProvider(size = file.length()) { file.readChannel() }
 
     /**
      * Returns ordered list of base URLs (API root) according to chosen strategy:
@@ -74,7 +86,7 @@ class TelegramApiClient(
                 listOf(active) + roots.filter { it != active }
             }
             com.remotebot.domain.model.EndpointSelectionStrategy.LOWEST_LATENCY -> {
-                roots
+                roots.sortedBy { endpointLatencyMs[it] ?: Long.MAX_VALUE }
             }
         }
     }
@@ -113,7 +125,9 @@ class TelegramApiClient(
         for ((index, root) in roots.withIndex()) {
             try {
                 val fullUrl = getBaseUrlForRoot(root)
+                val startMs = System.currentTimeMillis()
                 val result = block(fullUrl)
+                endpointLatencyMs[root] = System.currentTimeMillis() - startMs
                 currentEndpointIndex = index
                 com.remotebot.core.common.diagnostics.AppDiagnosticsTracker.recordConnection(
                     serverId = root,
@@ -196,36 +210,40 @@ class TelegramApiClient(
         try {
             if (text.length <= 4000) {
                 val response =
-                    httpClient
-                        .post("$baseUrl/sendMessage") {
-                            parameter("chat_id", chatId)
-                            parameter("text", text)
-                            parameter("parse_mode", parseMode)
-                            if (disableWebPagePreview) {
-                                parameter("disable_web_page_preview", true)
-                                parameter("link_preview_options", """{"is_disabled":true}""")
-                            }
-                            if (serializedMarkup != null) {
-                                parameter("reply_markup", serializedMarkup)
-                            }
-                        }.body<TgResponse<Unit>>()
+                    executeWithFailover { targetBaseUrl ->
+                        httpClient
+                            .post("$targetBaseUrl/sendMessage") {
+                                parameter("chat_id", chatId)
+                                parameter("text", text)
+                                parameter("parse_mode", parseMode)
+                                if (disableWebPagePreview) {
+                                    parameter("disable_web_page_preview", true)
+                                    parameter("link_preview_options", """{"is_disabled":true}""")
+                                }
+                                if (serializedMarkup != null) {
+                                    parameter("reply_markup", serializedMarkup)
+                                }
+                            }.body<TgResponse<Unit>>()
+                    }
                 if (!response.ok) {
                     if (response.description?.contains("can't parse entities", ignoreCase = true) == true) {
                         logger?.w("TelegramApi", "HTML parse failed, retrying plain text for chat $chatId")
                         val cleanText = text.replace(Regex("<[^>]*>"), "")
                         val retryResponse =
-                            httpClient
-                                .post("$baseUrl/sendMessage") {
-                                    parameter("chat_id", chatId)
-                                    parameter("text", cleanText)
-                                    if (disableWebPagePreview) {
-                                        parameter("disable_web_page_preview", true)
-                                        parameter("link_preview_options", """{"is_disabled":true}""")
-                                    }
-                                    if (serializedMarkup != null) {
-                                        parameter("reply_markup", serializedMarkup)
-                                    }
-                                }.body<TgResponse<Unit>>()
+                            executeWithFailover { targetBaseUrl ->
+                                httpClient
+                                    .post("$targetBaseUrl/sendMessage") {
+                                        parameter("chat_id", chatId)
+                                        parameter("text", cleanText)
+                                        if (disableWebPagePreview) {
+                                            parameter("disable_web_page_preview", true)
+                                            parameter("link_preview_options", """{"is_disabled":true}""")
+                                        }
+                                        if (serializedMarkup != null) {
+                                            parameter("reply_markup", serializedMarkup)
+                                        }
+                                    }.body<TgResponse<Unit>>()
+                            }
                         return retryResponse.ok
                     }
                     logger?.e("TelegramApi", "sendMessage error: ${response.description} (code ${response.errorCode})")
@@ -239,36 +257,40 @@ class TelegramApiClient(
             for ((index, chunk) in chunks.withIndex()) {
                 val markup = if (index == chunks.size - 1) serializedMarkup else null
                 val response =
-                    httpClient
-                        .post("$baseUrl/sendMessage") {
-                            parameter("chat_id", chatId)
-                            parameter("text", chunk)
-                            parameter("parse_mode", parseMode)
-                            if (disableWebPagePreview) {
-                                parameter("disable_web_page_preview", true)
-                                parameter("link_preview_options", """{"is_disabled":true}""")
-                            }
-                            if (markup != null) {
-                                parameter("reply_markup", markup)
-                            }
-                        }.body<TgResponse<Unit>>()
+                    executeWithFailover { targetBaseUrl ->
+                        httpClient
+                            .post("$targetBaseUrl/sendMessage") {
+                                parameter("chat_id", chatId)
+                                parameter("text", chunk)
+                                parameter("parse_mode", parseMode)
+                                if (disableWebPagePreview) {
+                                    parameter("disable_web_page_preview", true)
+                                    parameter("link_preview_options", """{"is_disabled":true}""")
+                                }
+                                if (markup != null) {
+                                    parameter("reply_markup", markup)
+                                }
+                            }.body<TgResponse<Unit>>()
+                    }
                 if (!response.ok) {
                     if (response.description?.contains("can't parse entities", ignoreCase = true) == true) {
                         logger?.w("TelegramApi", "HTML parse failed in chunk $index, retrying plain text")
                         val cleanChunk = chunk.replace(Regex("<[^>]*>"), "")
                         val retryResponse =
-                            httpClient
-                                .post("$baseUrl/sendMessage") {
-                                    parameter("chat_id", chatId)
-                                    parameter("text", cleanChunk)
-                                    if (disableWebPagePreview) {
-                                        parameter("disable_web_page_preview", true)
-                                        parameter("link_preview_options", """{"is_disabled":true}""")
-                                    }
-                                    if (markup != null) {
-                                        parameter("reply_markup", markup)
-                                    }
-                                }.body<TgResponse<Unit>>()
+                            executeWithFailover { targetBaseUrl ->
+                                httpClient
+                                    .post("$targetBaseUrl/sendMessage") {
+                                        parameter("chat_id", chatId)
+                                        parameter("text", cleanChunk)
+                                        if (disableWebPagePreview) {
+                                            parameter("disable_web_page_preview", true)
+                                            parameter("link_preview_options", """{"is_disabled":true}""")
+                                        }
+                                        if (markup != null) {
+                                            parameter("reply_markup", markup)
+                                        }
+                                    }.body<TgResponse<Unit>>()
+                            }
                         if (!retryResponse.ok) allOk = false
                     } else {
                         logger?.e("TelegramApi", "sendMessage chunk error: ${response.description} (code ${response.errorCode})")
@@ -341,20 +363,22 @@ class TelegramApiClient(
     ): Boolean {
         return try {
             val response =
-                httpClient
-                    .post("$baseUrl/editMessageText") {
-                        parameter("chat_id", chatId)
-                        parameter("message_id", messageId)
-                        parameter("text", text)
-                        parameter("parse_mode", parseMode)
-                        if (disableWebPagePreview) {
-                            parameter("disable_web_page_preview", true)
-                            parameter("link_preview_options", """{"is_disabled":true}""")
-                        }
-                        if (replyMarkup != null) {
-                            parameter("reply_markup", json.encodeToString(replyMarkup))
-                        }
-                    }.body<TgResponse<Unit>>()
+                executeWithFailover { targetBaseUrl ->
+                    httpClient
+                        .post("$targetBaseUrl/editMessageText") {
+                            parameter("chat_id", chatId)
+                            parameter("message_id", messageId)
+                            parameter("text", text)
+                            parameter("parse_mode", parseMode)
+                            if (disableWebPagePreview) {
+                                parameter("disable_web_page_preview", true)
+                                parameter("link_preview_options", """{"is_disabled":true}""")
+                            }
+                            if (replyMarkup != null) {
+                                parameter("reply_markup", json.encodeToString(replyMarkup))
+                            }
+                        }.body<TgResponse<Unit>>()
+                }
             if (!response.ok) {
                 if (response.description?.contains("message is not modified", ignoreCase = true) == true) {
                     logger?.d("TelegramApi", "editMessageText: message not modified")
@@ -382,14 +406,16 @@ class TelegramApiClient(
         val safeText = if (text != null && text.length > 195) text.take(190) + "…" else text
         return try {
             val response =
-                httpClient
-                    .post("$baseUrl/answerCallbackQuery") {
-                        parameter("callback_query_id", callbackQueryId)
-                        if (safeText != null) {
-                            parameter("text", safeText)
-                            parameter("show_alert", showAlert)
-                        }
-                    }.body<TgResponse<Boolean>>()
+                executeWithFailover { targetBaseUrl ->
+                    httpClient
+                        .post("$targetBaseUrl/answerCallbackQuery") {
+                            parameter("callback_query_id", callbackQueryId)
+                            if (safeText != null) {
+                                parameter("text", safeText)
+                                parameter("show_alert", showAlert)
+                            }
+                        }.body<TgResponse<Boolean>>()
+                }
             if (!response.ok) {
                 logger?.w("TelegramApi", "answerCallbackQuery error: ${response.description}")
             }
@@ -406,27 +432,29 @@ class TelegramApiClient(
         caption: String? = null,
     ): Boolean {
         val response =
-            httpClient
-                .post("$baseUrl/sendDocument") {
-                    setBody(
-                        MultiPartFormDataContent(
-                            formData {
-                                append("chat_id", chatId.toString())
-                                caption?.let {
-                                    append("caption", it)
-                                    append("parse_mode", "HTML")
-                                }
-                                append(
-                                    "document",
-                                    file.readBytes(),
-                                    Headers.build {
-                                        append(HttpHeaders.ContentDisposition, "filename=\"${file.name}\"")
-                                    },
-                                )
-                            },
-                        ),
-                    )
-                }.body<TgResponse<Unit>>()
+            executeWithFailover { targetBaseUrl ->
+                httpClient
+                    .post("$targetBaseUrl/sendDocument") {
+                        setBody(
+                            MultiPartFormDataContent(
+                                formData {
+                                    append("chat_id", chatId.toString())
+                                    caption?.let {
+                                        append("caption", it)
+                                        append("parse_mode", "HTML")
+                                    }
+                                    append(
+                                        "document",
+                                        fileChannelProvider(file),
+                                        Headers.build {
+                                            append(HttpHeaders.ContentDisposition, "filename=\"${file.name}\"")
+                                        },
+                                    )
+                                },
+                            ),
+                        )
+                    }.body<TgResponse<Unit>>()
+            }
         return response.ok
     }
 
@@ -436,27 +464,29 @@ class TelegramApiClient(
         caption: String? = null,
     ): Boolean {
         val response =
-            httpClient
-                .post("$baseUrl/sendPhoto") {
-                    setBody(
-                        MultiPartFormDataContent(
-                            formData {
-                                append("chat_id", chatId.toString())
-                                caption?.let {
-                                    append("caption", it)
-                                    append("parse_mode", "HTML")
-                                }
-                                append(
-                                    "photo",
-                                    file.readBytes(),
-                                    Headers.build {
-                                        append(HttpHeaders.ContentDisposition, "filename=\"${file.name}\"")
-                                    },
-                                )
-                            },
-                        ),
-                    )
-                }.body<TgResponse<Unit>>()
+            executeWithFailover { targetBaseUrl ->
+                httpClient
+                    .post("$targetBaseUrl/sendPhoto") {
+                        setBody(
+                            MultiPartFormDataContent(
+                                formData {
+                                    append("chat_id", chatId.toString())
+                                    caption?.let {
+                                        append("caption", it)
+                                        append("parse_mode", "HTML")
+                                    }
+                                    append(
+                                        "photo",
+                                        fileChannelProvider(file),
+                                        Headers.build {
+                                            append(HttpHeaders.ContentDisposition, "filename=\"${file.name}\"")
+                                        },
+                                    )
+                                },
+                            ),
+                        )
+                    }.body<TgResponse<Unit>>()
+            }
         return response.ok
     }
 
@@ -467,12 +497,14 @@ class TelegramApiClient(
     ): Boolean =
         try {
             val response =
-                httpClient
-                    .post("$baseUrl/sendLocation") {
-                        parameter("chat_id", chatId)
-                        parameter("latitude", latitude)
-                        parameter("longitude", longitude)
-                    }.body<TgResponse<Unit>>()
+                executeWithFailover { targetBaseUrl ->
+                    httpClient
+                        .post("$targetBaseUrl/sendLocation") {
+                            parameter("chat_id", chatId)
+                            parameter("latitude", latitude)
+                            parameter("longitude", longitude)
+                        }.body<TgResponse<Unit>>()
+                }
             response.ok
         } catch (e: Exception) {
             logger?.d("TelegramApi", "sendLocation failed: ${e.message}")
@@ -486,27 +518,29 @@ class TelegramApiClient(
         caption: String? = null,
     ): Boolean {
         val response =
-            httpClient
-                .post("$baseUrl/sendPhoto") {
-                    setBody(
-                        MultiPartFormDataContent(
-                            formData {
-                                append("chat_id", chatId.toString())
-                                caption?.let {
-                                    append("caption", it)
-                                    append("parse_mode", "HTML")
-                                }
-                                append(
-                                    "photo",
-                                    bytes,
-                                    Headers.build {
-                                        append(HttpHeaders.ContentDisposition, "filename=\"$fileName\"")
-                                    },
-                                )
-                            },
-                        ),
-                    )
-                }.body<TgResponse<Unit>>()
+            executeWithFailover { targetBaseUrl ->
+                httpClient
+                    .post("$targetBaseUrl/sendPhoto") {
+                        setBody(
+                            MultiPartFormDataContent(
+                                formData {
+                                    append("chat_id", chatId.toString())
+                                    caption?.let {
+                                        append("caption", it)
+                                        append("parse_mode", "HTML")
+                                    }
+                                    append(
+                                        "photo",
+                                        bytes,
+                                        Headers.build {
+                                            append(HttpHeaders.ContentDisposition, "filename=\"$fileName\"")
+                                        },
+                                    )
+                                },
+                            ),
+                        )
+                    }.body<TgResponse<Unit>>()
+            }
         return response.ok
     }
 
@@ -517,29 +551,31 @@ class TelegramApiClient(
         durationSeconds: Int? = null,
     ): Boolean {
         val response =
-            httpClient
-                .post("$baseUrl/sendVideo") {
-                    setBody(
-                        MultiPartFormDataContent(
-                            formData {
-                                append("chat_id", chatId.toString())
-                                caption?.let {
-                                    append("caption", it)
-                                    append("parse_mode", "HTML")
-                                }
-                                durationSeconds?.let { append("duration", it.toString()) }
-                                append("supports_streaming", "true")
-                                append(
-                                    "video",
-                                    file.readBytes(),
-                                    Headers.build {
-                                        append(HttpHeaders.ContentDisposition, "filename=\"${file.name}\"")
-                                    },
-                                )
-                            },
-                        ),
-                    )
-                }.body<TgResponse<Unit>>()
+            executeWithFailover { targetBaseUrl ->
+                httpClient
+                    .post("$targetBaseUrl/sendVideo") {
+                        setBody(
+                            MultiPartFormDataContent(
+                                formData {
+                                    append("chat_id", chatId.toString())
+                                    caption?.let {
+                                        append("caption", it)
+                                        append("parse_mode", "HTML")
+                                    }
+                                    durationSeconds?.let { append("duration", it.toString()) }
+                                    append("supports_streaming", "true")
+                                    append(
+                                        "video",
+                                        fileChannelProvider(file),
+                                        Headers.build {
+                                            append(HttpHeaders.ContentDisposition, "filename=\"${file.name}\"")
+                                        },
+                                    )
+                                },
+                            ),
+                        )
+                    }.body<TgResponse<Unit>>()
+            }
         return response.ok
     }
 
@@ -550,28 +586,30 @@ class TelegramApiClient(
         durationSeconds: Int? = null,
     ): Boolean {
         val response =
-            httpClient
-                .post("$baseUrl/sendVoice") {
-                    setBody(
-                        MultiPartFormDataContent(
-                            formData {
-                                append("chat_id", chatId.toString())
-                                caption?.let {
-                                    append("caption", it)
-                                    append("parse_mode", "HTML")
-                                }
-                                durationSeconds?.let { append("duration", it.toString()) }
-                                append(
-                                    "voice",
-                                    file.readBytes(),
-                                    Headers.build {
-                                        append(HttpHeaders.ContentDisposition, "filename=\"${file.name}\"")
-                                    },
-                                )
-                            },
-                        ),
-                    )
-                }.body<TgResponse<Unit>>()
+            executeWithFailover { targetBaseUrl ->
+                httpClient
+                    .post("$targetBaseUrl/sendVoice") {
+                        setBody(
+                            MultiPartFormDataContent(
+                                formData {
+                                    append("chat_id", chatId.toString())
+                                    caption?.let {
+                                        append("caption", it)
+                                        append("parse_mode", "HTML")
+                                    }
+                                    durationSeconds?.let { append("duration", it.toString()) }
+                                    append(
+                                        "voice",
+                                        fileChannelProvider(file),
+                                        Headers.build {
+                                            append(HttpHeaders.ContentDisposition, "filename=\"${file.name}\"")
+                                        },
+                                    )
+                                },
+                            ),
+                        )
+                    }.body<TgResponse<Unit>>()
+            }
         return response.ok
     }
 
@@ -584,30 +622,32 @@ class TelegramApiClient(
         performer: String? = null,
     ): Boolean {
         val response =
-            httpClient
-                .post("$baseUrl/sendAudio") {
-                    setBody(
-                        MultiPartFormDataContent(
-                            formData {
-                                append("chat_id", chatId.toString())
-                                caption?.let {
-                                    append("caption", it)
-                                    append("parse_mode", "HTML")
-                                }
-                                durationSeconds?.let { append("duration", it.toString()) }
-                                title?.let { append("title", it) }
-                                performer?.let { append("performer", it) }
-                                append(
-                                    "audio",
-                                    file.readBytes(),
-                                    Headers.build {
-                                        append(HttpHeaders.ContentDisposition, "filename=\"${file.name}\"")
-                                    },
-                                )
-                            },
-                        ),
-                    )
-                }.body<TgResponse<Unit>>()
+            executeWithFailover { targetBaseUrl ->
+                httpClient
+                    .post("$targetBaseUrl/sendAudio") {
+                        setBody(
+                            MultiPartFormDataContent(
+                                formData {
+                                    append("chat_id", chatId.toString())
+                                    caption?.let {
+                                        append("caption", it)
+                                        append("parse_mode", "HTML")
+                                    }
+                                    durationSeconds?.let { append("duration", it.toString()) }
+                                    title?.let { append("title", it) }
+                                    performer?.let { append("performer", it) }
+                                    append(
+                                        "audio",
+                                        fileChannelProvider(file),
+                                        Headers.build {
+                                            append(HttpHeaders.ContentDisposition, "filename=\"${file.name}\"")
+                                        },
+                                    )
+                                },
+                            ),
+                        )
+                    }.body<TgResponse<Unit>>()
+            }
         return response.ok
     }
 
@@ -635,31 +675,36 @@ class TelegramApiClient(
             }
 
         val response =
-            httpClient
-                .post("$baseUrl/sendMediaGroup") {
-                    setBody(
-                        MultiPartFormDataContent(
-                            formData {
-                                append("chat_id", chatId.toString())
-                                append("media", json.encodeToString(mediaArray))
-                                files.forEachIndexed { index, file ->
-                                    append(
-                                        "photo$index",
-                                        file.readBytes(),
-                                        Headers.build {
-                                            append(HttpHeaders.ContentDisposition, "filename=\"${file.name}\"")
-                                        },
-                                    )
-                                }
-                            },
-                        ),
-                    )
-                }.body<TgResponse<Unit>>()
+            executeWithFailover { targetBaseUrl ->
+                httpClient
+                    .post("$targetBaseUrl/sendMediaGroup") {
+                        setBody(
+                            MultiPartFormDataContent(
+                                formData {
+                                    append("chat_id", chatId.toString())
+                                    append("media", json.encodeToString(mediaArray))
+                                    files.forEachIndexed { index, file ->
+                                        append(
+                                            "photo$index",
+                                            fileChannelProvider(file),
+                                            Headers.build {
+                                                append(HttpHeaders.ContentDisposition, "filename=\"${file.name}\"")
+                                            },
+                                        )
+                                    }
+                                },
+                            ),
+                        )
+                    }.body<TgResponse<Unit>>()
+            }
         return response.ok
     }
 
     suspend fun getMe(): com.remotebot.domain.model.TgUser {
-        val response = httpClient.get("$baseUrl/getMe").body<TgResponse<com.remotebot.domain.model.TgUser>>()
+        val response =
+            executeWithFailover { targetBaseUrl ->
+                httpClient.get("$targetBaseUrl/getMe").body<TgResponse<com.remotebot.domain.model.TgUser>>()
+            }
         val user = response.result
         if (!response.ok || user == null) {
             val desc = response.description ?: "Invalid token"
@@ -675,10 +720,12 @@ class TelegramApiClient(
 
     suspend fun getFile(fileId: String): com.remotebot.domain.model.TgFile {
         val response =
-            httpClient
-                .get("$baseUrl/getFile") {
-                    parameter("file_id", fileId)
-                }.body<TgResponse<com.remotebot.domain.model.TgFile>>()
+            executeWithFailover { targetBaseUrl ->
+                httpClient
+                    .get("$targetBaseUrl/getFile") {
+                        parameter("file_id", fileId)
+                    }.body<TgResponse<com.remotebot.domain.model.TgFile>>()
+            }
         val file = response.result
         if (!response.ok || file == null) {
             throw RuntimeException("Telegram getFile error: ${response.description ?: "Unknown"}")
@@ -686,20 +733,37 @@ class TelegramApiClient(
         return file
     }
 
-    suspend fun downloadFileBytes(filePath: String): ByteArray {
-        val cfg = configProvider()
-        val root = cfg.customApiRoot?.trimEnd('/') ?: "https://api.telegram.org"
-        val downloadUrl = "$root/file/bot${cfg.botToken}/$filePath"
-        return httpClient.get(downloadUrl).body<ByteArray>()
+    suspend fun downloadFileBytes(filePath: String): ByteArray =
+        executeWithFailover { targetBaseUrl ->
+            val downloadUrl = targetBaseUrl.replace("/bot", "/file/bot") + "/$filePath"
+            httpClient.get(downloadUrl).body<ByteArray>()
+        }
+
+    /**
+     * Streams a file from Telegram Bot API directly to disk without buffering the entire payload in RAM.
+     */
+    suspend fun downloadFileTo(
+        filePath: String,
+        destination: File,
+    ) {
+        executeWithFailover { targetBaseUrl ->
+            val downloadUrl = targetBaseUrl.replace("/bot", "/file/bot") + "/$filePath"
+            httpClient.prepareGet(downloadUrl).execute { response ->
+                val writeChannel = destination.writeChannel()
+                response.bodyAsChannel().copyAndClose(writeChannel)
+            }
+        }
     }
 
     suspend fun setWebhook(webhookUrl: String): Boolean {
         val response =
-            httpClient
-                .post("$baseUrl/setWebhook") {
-                    parameter("url", webhookUrl)
-                    parameter("allowed_updates", "[\"message\", \"callback_query\"]")
-                }.body<TgResponse<Boolean>>()
+            executeWithFailover { targetBaseUrl ->
+                httpClient
+                    .post("$targetBaseUrl/setWebhook") {
+                        parameter("url", webhookUrl)
+                        parameter("allowed_updates", "[\"message\", \"callback_query\"]")
+                    }.body<TgResponse<Boolean>>()
+            }
         if (!response.ok) {
             throw RuntimeException("setWebhook error: ${response.description ?: "Unknown error"}")
         }
@@ -708,10 +772,12 @@ class TelegramApiClient(
 
     suspend fun deleteWebhook(): Boolean {
         val response =
-            httpClient
-                .post("$baseUrl/deleteWebhook") {
-                    parameter("drop_pending_updates", false)
-                }.body<TgResponse<Boolean>>()
+            executeWithFailover { targetBaseUrl ->
+                httpClient
+                    .post("$targetBaseUrl/deleteWebhook") {
+                        parameter("drop_pending_updates", false)
+                    }.body<TgResponse<Boolean>>()
+            }
         return response.ok
     }
 }
