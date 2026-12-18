@@ -96,7 +96,7 @@
             android:name=".service.RemoteBotService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="remoteMessaging|camera|microphone" />
+            android:foregroundServiceType="remoteMessaging|camera|microphone|location" />
 
         <!-- Приемник FCM Data Push для фонового пробуждения -->
         <service

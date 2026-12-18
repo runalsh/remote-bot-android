@@ -13,6 +13,7 @@ import androidx.core.app.ServiceCompat
 import androidx.lifecycle.LifecycleService
 import com.remotebot.app.R
 import com.remotebot.channels.telegram.engine.TelegramBotEngine
+import com.remotebot.core.common.logger.AppLogger
 import org.koin.android.ext.android.inject
 
 class RemoteBotService : LifecycleService() {
@@ -27,6 +28,24 @@ class RemoteBotService : LifecycleService() {
         const val ACTION_UPGRADE_TYPES = "com.remotebot.action.UPGRADE_TYPES"
 
         const val EXTRA_FGS_TYPES = "extra_fgs_types"
+        private const val PREFS_STATE = "remotebot_state"
+        private const val KEY_SERVICE_EXPLICITLY_ENABLED = "was_service_explicitly_enabled"
+
+        fun setServiceExplicitlyEnabled(
+            context: Context,
+            enabled: Boolean,
+        ) {
+            context
+                .getSharedPreferences(PREFS_STATE, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_SERVICE_EXPLICITLY_ENABLED, enabled)
+                .apply()
+        }
+
+        fun isServiceExplicitlyEnabled(context: Context): Boolean =
+            context
+                .getSharedPreferences(PREFS_STATE, Context.MODE_PRIVATE)
+                .getBoolean(KEY_SERVICE_EXPLICITLY_ENABLED, true)
 
         private val _isServiceRunning = kotlinx.coroutines.flow.MutableStateFlow(false)
         val isServiceRunning: kotlinx.coroutines.flow.StateFlow<Boolean> = _isServiceRunning
@@ -61,6 +80,7 @@ class RemoteBotService : LifecycleService() {
         }
 
         fun startService(context: Context) {
+            setServiceExplicitlyEnabled(context, true)
             val intent =
                 Intent(context, RemoteBotService::class.java).apply {
                     action = ACTION_START
@@ -73,6 +93,7 @@ class RemoteBotService : LifecycleService() {
         }
 
         fun stopService(context: Context) {
+            setServiceExplicitlyEnabled(context, false)
             val intent =
                 Intent(context, RemoteBotService::class.java).apply {
                     action = ACTION_STOP
@@ -123,6 +144,7 @@ class RemoteBotService : LifecycleService() {
 
         when (intent?.action) {
             ACTION_STOP -> {
+                setServiceExplicitlyEnabled(this, false)
                 _isServiceRunning.value = false
                 botEngine.stop()
                 unregisterBatteryReceiver()
@@ -155,10 +177,21 @@ class RemoteBotService : LifecycleService() {
             } else {
                 0
             }
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+        runCatching {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+        }.onFailure { e ->
+            AppLogger.e("RemoteBotService", "Failed to start foreground service (type=$type): ${e.message}", e)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                runCatching {
+                    startForeground(NOTIFICATION_ID, notification)
+                }.onFailure { fallbackErr ->
+                    AppLogger.e("RemoteBotService", "Fallback startForeground failed: ${fallbackErr.message}", fallbackErr)
+                }
+            }
+        }
     }
 
-    fun updateForegroundServiceTypes(additionalTypes: Int) {
+    fun updateForegroundServiceTypes(additionalTypes: Int): Boolean {
         val baseType =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
@@ -167,7 +200,20 @@ class RemoteBotService : LifecycleService() {
             }
         val combinedTypes = baseType or additionalTypes
         val notification = buildServiceNotification()
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, combinedTypes)
+        return runCatching {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, combinedTypes)
+            true
+        }.onFailure { e ->
+            AppLogger.w(
+                "RemoteBotService",
+                "Cannot upgrade FGS types to $combinedTypes on Android ${Build.VERSION.SDK_INT} (background restriction / missing permission): ${e.message}",
+            )
+            runCatching {
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, baseType)
+            }.onFailure { fallbackErr ->
+                AppLogger.e("RemoteBotService", "Failed to restore base FGS type $baseType: ${fallbackErr.message}", fallbackErr)
+            }
+        }.getOrDefault(false)
     }
 
     private fun buildServiceNotification(): Notification {
